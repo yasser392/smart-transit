@@ -1,0 +1,23 @@
+# Jenkins for the Smart Transit pipeline (separate project so deploys never touch it).
+#   cd jenkins && docker compose up -d --build   -> http://localhost:8088
+name: transit-ci
+
+services:
+  jenkins:
+    build: .
+    image: transit/jenkins:local
+    restart: unless-stopped
+    user: root
+    ports:
+      - "${JENKINS_PORT:-8088}:8080"
+    environment:
+      JENKINS_ADMIN_ID: ${JENKINS_ADMIN_ID:-admin}
+      JENKINS_ADMIN_PASSWORD: ${JENKINS_ADMIN_PASSWORD:?set JENKINS_ADMIN_PASSWORD in jenkins/.env}
+    volumes:
+      - jenkins_home:/var/jenkins_home
+      - /var/run/docker.sock:/var/run/docker.sock
+      # The git repository Jenkins polls and builds (this project's root).
+      - ${REPO_PATH:-..}:/repo:ro
+
+volumes:
+  jenkins_home:
