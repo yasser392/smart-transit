@@ -7,7 +7,7 @@ A simplified public-transport ticketing platform. It books passengers (payment i
 ```
                          ┌───────────────────────── docker network "transit_default" ─────────────────────────┐
  browser / gate ──:8080──► gateway (nginx)                                                                   │
-                         │   /                → demo UI                                                       │
+                         │   /                → web UI (React + TypeScript)                                   │
                          │   /api/booking/*   → booking-service ──HTTP──► qr-service  (signs tokens, renders  │
                          │   /api/validation/*→ validation-service ─HTTP─►            PNG, verifies tokens)  │
                          │                        │        │                                                 │
@@ -26,7 +26,7 @@ A simplified public-transport ticketing platform. It books passengers (payment i
 | `validation-service` | Python / FastAPI | The gate API. Verifies the token, burns the ticket atomically, logs every attempt in `validations`, and exports Prometheus metrics. |
 | PostgreSQL 16 | Database | Persistent storage in the `pgdata` volume. |
 | Redis 7 | Cache (optional) | Remembers burned tickets so repeat scans are rejected quickly. If Redis is down, the service falls back to Postgres. |
-| nginx | Gateway | Single entry point and demo UI. Upstreams are re-resolved through Docker DNS, so redeploys don't break it. |
+| nginx + React/TypeScript | Gateway and web UI | Single entry point. Serves the compiled React app and routes `/api/*` to the services. Upstreams are re-resolved through Docker DNS, so redeploys don't break it. |
 | Prometheus + Grafana | Monitoring | Validation counts by result and gate, latency, bookings, and service health. |
 | Jenkins | CI/CD | Runs test → build → deploy → smoke test on every commit. |
 
@@ -47,7 +47,7 @@ docker compose up -d --build --wait
 
 | URL | What |
 |---|---|
-| http://localhost:8080 | Demo UI: book a trip, see the QR, validate it at a gate, live activity |
+| http://localhost:8080 | Web UI: book a trip, get QR ticket stubs, validate them at a gate reader, watch gate activity |
 | http://localhost:8080/api/booking/docs | Booking API (Swagger) |
 | http://localhost:8080/api/validation/docs | Validation API (Swagger) |
 | http://localhost:3000 | Grafana dashboard "Smart Transit – Ticket validations" (anonymous view; admin/admin) |
@@ -140,6 +140,8 @@ docker compose -f jenkins/docker-compose.yml up -d --build
 
 Open http://localhost:8088 and log in with the credentials from `jenkins/.env`. The first build starts within a minute, or press **Build Now**.
 
+> If Jenkins was started before the folder was a git repository, its first build fails at checkout. After that, polling always reports "No changes", because Jenkins only polls repositories a previous build checked out. Press **Build Now** once and polling works from then on.
+
 ### Demonstrating an update
 1. Change something visible. For example, bump `VERSION` from `1.0` to `1.1`, or change a message in `services/validation-service/app/main.py`.
 2. Commit it: `git commit -am "Release 1.1"`
@@ -150,6 +152,29 @@ Open http://localhost:8088 and log in with the credentials from `jenkins/.env`. 
 A failing unit test stops the pipeline before deployment, so the running version stays live.
 
 > Secrets for Jenkins deploys: the pipeline deploys from its own checkout, and `.env` is not committed. If you change `TICKET_SIGNING_SECRET` or `POSTGRES_PASSWORD`, set the same values as environment variables on the Jenkins container (`jenkins/docker-compose.yml`) or as Jenkins credentials. Otherwise a deploy falls back to the defaults, and a different signing secret invalidates every existing ticket.
+
+## Web UI
+
+The UI lives in `gateway/web` and is written in React with TypeScript (Vite). The gateway image builds it in a Node stage, where `npm run build` typechecks before bundling, and then serves the output with nginx. A type error therefore fails the Jenkins "Build images" stage before anything is deployed.
+
+| Part | File |
+|---|---|
+| Typed client for every API call | `src/lib/api.ts` |
+| Route form: stops, swap, travel day, travellers, simulated payment | `src/components/RoutePlanner.tsx` |
+| Ticket stub: QR, fare, reference; stamped "Used" after a scan | `src/components/TicketStub.tsx` |
+| Gate reader: signal light per verdict, gate picker, camera and picture scanning where the browser supports `BarcodeDetector` | `src/components/GateReader.tsx` |
+| Today's gate activity as a sentence, a one-hour timeline and the latest scans (polls `/stats` and `/validations`) | `src/components/GateActivity.tsx` |
+| Service versions and health in the header | `src/components/StatusStrip.tsx` |
+
+The design uses station-signage vernacular: the Overpass typeface (bundled, so no external font requests), ultramarine line colour on platform grey, and green/amber/red signals that are used only for verdicts.
+
+Local development with hot reload, against the running stack:
+
+```bash
+cd gateway/web && npm install && npm run dev   # http://localhost:5173, /api proxied to :8080
+```
+
+The price shown before paying uses `FARE_PER_TICKET` in `src/lib/format.ts`. If you change the fare in `docker-compose.yml`, change it there too. Tickets always show the amount actually charged.
 
 ## Tests
 
@@ -175,7 +200,8 @@ services/
   booking-service/     app/ (main.py, db.py, qr_client.py), tests/, Dockerfile (base → test → runtime)
   qr-service/          app/main.py, tests/, Dockerfile
   validation-service/  app/ (main.py, db.py, clients.py), tests/, Dockerfile
-gateway/               nginx.conf, static/index.html (demo UI)
+gateway/               nginx.conf, Dockerfile (builds the UI, then serves it with nginx)
+  web/                 React + TypeScript UI (Vite): src/components/*.tsx, src/lib/api.ts (typed API client)
 monitoring/            prometheus/prometheus.yml, grafana/ (provisioned datasource + dashboard)
 jenkins/               Dockerfile, plugins.txt, casc.yaml, docker-compose.yml
 scripts/smoke_test.py  end-to-end test (used by Jenkins)
